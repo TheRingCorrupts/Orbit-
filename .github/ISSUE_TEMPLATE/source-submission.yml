@@ -1,0 +1,37 @@
+name: Suggest an app source
+description: Suggest an independent iOS app source for the Orbit directory.
+title: "[Source] "
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Source name
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: HTTPS source JSON URL
+      placeholder: https://example.com/apps.json
+    validations:
+      required: true
+  - type: input
+    id: website
+    attributes:
+      label: Developer website or upstream repository
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: Description and distribution permissions
+      description: Explain what apps are included, where their releases originate, and how they are licensed.
+    validations:
+      required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Submission rules
+      options:
+        - label: This is a public compatible source with authorized app downloads, not cracked or pirated software, malware, or credential collection.
+          required: true
