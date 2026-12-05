@@ -119,7 +119,8 @@
       "summary": "Official full iOS version via AltStore PAL in supported regions.",
       "url": "https://blog.stremio.com/stremio-released-on-apple-altstore-for-europe-and-japan/",
       "channel": "AltStore PAL",
-      "symbol": "play.rectangle"
+      "symbol": "play.rectangle",
+      "iconURL": "https://stremio.com/favicon-96x96.png"
     },
     {
       "name": "Nuvio",
