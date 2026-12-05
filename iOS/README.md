@@ -16,10 +16,14 @@ The SideStore Community source is preconfigured. Other sources can be added manu
 On macOS with Xcode and Homebrew:
     brew install xcodegen
     cd iOS
+    bash branding/prepare-icon.sh
     xcodegen generate
     open Orbit.xcodeproj
 
 Choose a simulator or configure your signing team for a device. For SideStore, an unsigned IPA can be assembled by building for a generic iOS device with CODE_SIGNING_ALLOWED=NO and zipping the built Orbit.app inside a Payload directory.
+
+## App icon
+The Home Screen icon uses the blue Orbit planet artwork, cropped and converted to an opaque 1024 × 1024 PNG during setup. The GitHub Actions build prepares the icon automatically.
 
 ## Status
 0.1.0 is a development prototype. Compile and device verification are pending. It is not published to the App Store and does not include its own signing engine.
