@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "name": "iSH",
+      "url": "https://ish.app/altstore.json",
+      "category": "Developer tools",
+      "summary": "Linux shell environment for iOS.",
+      "website": "https://ish.app/",
+      "origin": "Developer"
+    },
+    {
+      "name": "UTM",
+      "url": "https://alt.getutm.app/",
+      "category": "Utilities",
+      "summary": "Run virtual machines and classic operating systems.",
+      "website": "https://getutm.app/",
+      "origin": "Developer"
+    },
+    {
+      "name": "Provenance",
+      "url": "https://provenance-emu.com/apps.json",
+      "category": "Emulation",
+      "summary": "Multi-system retro game emulators.",
+      "website": "https://provenance-emu.com/apps/",
+      "origin": "Developer"
+    },
+    {
+      "name": "Flycast",
+      "url": "https://flyinghead.github.io/flycast-builds/altstore.json",
+      "category": "Emulation",
+      "summary": "Dreamcast and arcade emulator.",
+      "website": "https://github.com/flyinghead/flycast",
+      "origin": "Developer"
+    },
+    {
+      "name": "DolphiniOS",
+      "url": "https://altstore.oatmealdome.me/",
+      "category": "Emulation",
+      "summary": "GameCube and Wii emulator; may require JIT.",
+      "website": "https://dolphinios.oatmealdome.me/",
+      "origin": "Developer"
+    },
+    {
+      "name": "Yattee",
+      "url": "https://dl.yattee.stream/altstore.json",
+      "category": "Entertainment",
+      "summary": "Open-source video player for compatible content sources.",
+      "website": "https://docs.yattee.stream/docs/app/altstore",
+      "origin": "Developer"
+    }
+  ]
+}
