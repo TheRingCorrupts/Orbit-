@@ -1,0 +1,32 @@
+{
+  "name": "Orbit",
+  "identifier": "com.theringcorrupts.orbit",
+  "subtitle": "Your apps. Your universe.",
+  "description": "Independent iOS app catalog.",
+  "sourceURL": "https://raw.githubusercontent.com/TheRingCorrupts/Orbit-/main/source.json",
+  "tintColor": "8DA7FF",
+  "apps": [
+    {
+      "name": "LiveContainer",
+      "bundleIdentifier": "com.kdt.livecontainer",
+      "developerName": "LiveContainer Team",
+      "subtitle": "Run iOS apps inside a container",
+      "localizedDescription": "An open-source launcher for iOS applications.",
+      "iconURL": "https://raw.githubusercontent.com/LiveContainer/LiveContainer/main/screenshots/AppIcon1024.png",
+      "tintColor": "0784FC",
+      "version": "3.6.1",
+      "versionDate": "2025-08-19",
+      "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.6.1/LiveContainer.ipa",
+      "size": 4232092,
+      "versions": [
+        {
+          "version": "3.6.1",
+          "date": "2025-08-19",
+          "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.6.1/LiveContainer.ipa",
+          "size": 4232092
+        }
+      ]
+    }
+  ],
+  "news": []
+}
