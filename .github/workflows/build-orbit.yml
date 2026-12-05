@@ -1,0 +1,35 @@
+name: Build Orbit IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'iOS/**'
+      - '.github/workflows/build-orbit.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: iOS
+        run: xcodegen generate
+      - name: Compile unsigned iOS app
+        working-directory: iOS
+        run: |
+          xcodebuild -project Orbit.xcodeproj -scheme Orbit -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/orbit-build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/orbit-build/Build/Products/Release-iphoneos/Orbit.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry Orbit.ipa Payload
+          unzip -t Orbit.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-unsigned-IPA
+          path: ${{ runner.temp }}/ipa/Orbit.ipa
+          if-no-files-found: error
