@@ -87,12 +87,16 @@ struct Listing: Identifiable, Hashable {
 }
 
 enum CatalogError: LocalizedError {
-    case invalidURL, invalidResponse, tooLarge
+    case invalidURL, invalidResponse, tooLarge, invalidJSON, noFeed, duplicate, http(Int)
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Enter a valid HTTPS source URL."
         case .invalidResponse: return "The server did not return a valid source."
-        case .tooLarge: return "This source exceeds Orbit's 20 MB limit."
+        case .tooLarge: return "Source exceeds 20 MB."
+        case .invalidJSON: return "Invalid or unsupported source JSON."
+        case .noFeed: return "No compatible source file found. Try the exact JSON URL."
+        case .duplicate: return "Source already added."
+        case .http(let code): return "Server returned HTTP \(code)."
         }
     }
 }
@@ -107,6 +111,7 @@ final class CatalogStore: ObservableObject {
     @Published private(set) var refreshingDirectory = false
     @Published private(set) var directoryNotice = ""
     @Published private(set) var failedFeeds: Set<String> = []
+    @Published private(set) var sourceIssues: [String: String] = [:]
     @Published private(set) var saved: Set<String> = []
     @Published private(set) var busy: Set<String> = []
     @Published var error: String?
@@ -164,23 +169,69 @@ final class CatalogStore: ObservableObject {
         await personal
     }
 
-    func add(_ input: String) async -> Bool {
+    func resolve(_ input: String) async throws -> Source {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var url = URL(string: raw)
         if let value = url, ["altstore", "altstore-classic", "sidestore"].contains(value.scheme?.lowercased() ?? ""),
-           let nested = URLComponents(url: value, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
-            url = URL(string: nested)
+           let nested = URLComponents(url: value, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value { url = URL(string: nested) }
+        guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else { throw CatalogError.invalidURL }
+        if url.host?.lowercased() == "github.com" {
+            let parts = url.path.split(separator: "/").map(String.init)
+            if parts.count >= 5 && parts[2] == "blob" {
+                let path = parts.dropFirst(3).joined(separator: "/")
+                if let rawURL = URL(string: "https://raw.githubusercontent.com/" + parts[0] + "/" + parts[1] + "/" + path) { return try await load(rawURL) }
+            }
+            if parts.count == 2 {
+                let owner = parts[0], repo = parts[1]
+                guard let api = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/git/trees/HEAD?recursive=1") else { throw CatalogError.invalidURL }
+                struct TreeEntry: Decodable { let path: String; let type: String }
+                struct Tree: Decodable { let tree: [TreeEntry] }
+                let (data, response) = try await session.data(from: api)
+                guard let http = response as? HTTPURLResponse else { throw CatalogError.invalidResponse }
+                guard (200..<300).contains(http.statusCode) else { throw CatalogError.http(http.statusCode) }
+                let tree = try JSONDecoder().decode(Tree.self, from: data)
+                let names = ["source.json", "apps.json", "altstore.json", "repo.json", "store.json", "app-repo.json", "sidestore.json"]
+                let paths = tree.tree.filter { $0.type == "blob" && names.contains($0.path.split(separator: "/").last.map(String.init) ?? "") }.map(\.path).sorted { $0.split(separator: "/").count < $1.split(separator: "/").count }
+                for path in paths.prefix(8) {
+                    var components = URLComponents()
+                    components.scheme = "https"
+                    components.host = "raw.githubusercontent.com"
+                    components.path = "/\(owner)/\(repo)/HEAD/\(path)"
+                    if let candidate = components.url, let source = try? await load(candidate) { return source }
+                }
+                throw CatalogError.noFeed
+            }
         }
-        guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else {
-            error = CatalogError.invalidURL.localizedDescription
-            return false
-        }
-        if sources.contains(where: { $0.url == url }) { error = "This source is already added."; return false }
+        return try await load(url)
+    }
+
+    func insert(_ source: Source) throws {
+        if allSources.contains(where: { $0.url == source.url }) { throw CatalogError.duplicate }
+        sources.append(source)
+        hiddenCommunity.remove(source.id)
+        sourceIssues.removeValue(forKey: source.id)
+        saveHidden()
+        persist()
+    }
+
+    func add(_ input: String) async -> Bool {
+        do { let source = try await resolve(input); try insert(source); return true }
+        catch { self.error = "Source: " + error.localizedDescription; return false }
+    }
+
+    func retry(_ url: URL) async {
+        if let source = sources.first(where: { $0.url == url }) { await refresh(source); return }
+        guard !busy.contains(url.absoluteString) else { return }
+        busy.insert(url.absoluteString)
+        defer { busy.remove(url.absoluteString) }
         do {
-            let newSource = try await load(url)
-            if !sources.contains(where: { $0.url == url }) { sources.append(newSource); hiddenCommunity.remove(url.absoluteString); saveHidden(); persist() }
-            return true
-        } catch { self.error = error.localizedDescription; return false }
+            let updated = try await load(url)
+            communitySources.removeAll { $0.url == url }
+            communitySources.append(updated)
+            failedFeeds.remove(url.absoluteString)
+            sourceIssues.removeValue(forKey: url.absoluteString)
+            if let data = try? JSONEncoder().encode(communitySources) { defaults.set(data, forKey: "orbit.communityFeeds.v1") }
+        } catch { sourceIssues[url.absoluteString] = error.localizedDescription; failedFeeds.insert(url.absoluteString) }
     }
 
     func refresh(_ source: Source) async {
@@ -192,7 +243,8 @@ final class CatalogStore: ObservableObject {
             if let index = sources.firstIndex(where: { $0.id == source.id }) {
                 sources[index] = updated; persist()
             }
-        } catch { self.error = "\(source.name): \(error.localizedDescription)" }
+            sourceIssues.removeValue(forKey: source.id)
+        } catch { sourceIssues[source.id] = error.localizedDescription }
     }
 
     func refreshAll() async {
@@ -249,18 +301,20 @@ final class CatalogStore: ObservableObject {
         var failures = Set<String>()
         for start in stride(from: 0, to: targets.count, by: 4) {
             let batch = Array(targets[start..<min(start + 4, targets.count)])
-            await withTaskGroup(of: (String, Source?).self) { group in
+            await withTaskGroup(of: (String, Source?, String?).self) { group in
                 for entry in batch {
                     group.addTask { [self] in
-                        guard let url = URL(string: entry.url) else { return (entry.url, nil) }
-                        return (entry.url, try? await self.load(url))
+                        guard let url = URL(string: entry.url) else { return (entry.url, nil, "Invalid URL") }
+                        do { return (entry.url, try await self.load(url), nil) }
+                        catch { return (entry.url, nil, error.localizedDescription) }
                     }
                 }
-                for await (id, result) in group {
+                for await (id, result, issue) in group {
                     if let result {
                         communitySources.removeAll { $0.id == id }
                         communitySources.append(result)
-                    } else { failures.insert(id) }
+                        sourceIssues.removeValue(forKey: id)
+                    } else { failures.insert(id); sourceIssues[id] = issue ?? "Unavailable" }
                 }
             }
         }
@@ -282,10 +336,10 @@ final class CatalogStore: ObservableObject {
         var request = URLRequest(url: url)
         request.setValue("application/json, */*;q=0.8", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              http.url?.scheme?.lowercased() == "https" else { throw CatalogError.invalidResponse }
+        guard let http = response as? HTTPURLResponse, http.url?.scheme?.lowercased() == "https" else { throw CatalogError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw CatalogError.http(http.statusCode) }
         guard data.count <= 20 * 1024 * 1024 else { throw CatalogError.tooLarge }
-        let feed = try JSONDecoder().decode(Feed.self, from: data)
+        guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { throw CatalogError.invalidJSON }
         let valid = feed.apps.compactMap(\.value)
         if valid.isEmpty && !feed.apps.isEmpty { throw CatalogError.invalidResponse }
         return Source(url: url, name: feed.name, apps: valid, refreshed: Date(), iconURL: feed.iconURL)
@@ -295,10 +349,11 @@ final class CatalogStore: ObservableObject {
 @main
 struct OrbitApp: App {
     @StateObject private var catalog = CatalogStore()
+    @StateObject private var downloads = DownloadManager()
     @AppStorage("orbit.appearance") private var appearance = "System"
     var body: some Scene {
         WindowGroup {
-            RootView().environmentObject(catalog).tint(orbitAccent).preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
+            RootView().environmentObject(catalog).environmentObject(downloads).tint(orbitAccent).preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
         }
     }
 }
@@ -310,7 +365,7 @@ struct RootView: View {
             NavigationStack { DiscoverView() }
                 .tabItem { Label("Discover", systemImage: "safari") }
             NavigationStack { CommunityDirectoryView() }
-                .tabItem { Label("Community", systemImage: "person.2.fill") }
+                .tabItem { Label("Sources", systemImage: "square.stack.3d.up") }
             NavigationStack { SavedView() }
                 .tabItem { Label("Saved", systemImage: "bookmark") }
             NavigationStack { SettingsView() }
@@ -347,8 +402,6 @@ struct AppIcon: View {
 enum OrbitInstaller: String, CaseIterable, Identifiable {
     case sideStore = "SideStore"
     case altStore = "AltStore Classic"
-    case liveContainer = "LiveContainer"
-    case feather = "Feather"
     case file = "Save IPA"
     var id: String { rawValue }
     var usesHandoff: Bool { self == .sideStore || self == .altStore }
@@ -366,6 +419,7 @@ struct AppRow: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(listing.app.name).font(.headline).lineLimit(1)
                         Text(listing.app.developerName ?? listing.sourceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(listing.app.displayVersion).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -386,6 +440,7 @@ struct DiscoverView: View {
     @State private var showDuplicates = false
     @State private var category = "All"
     @State private var onlyInstallable = true
+    @State private var showDownloads = false
     private func appCategory(_ listing: Listing) -> String {
         if let category = listing.app.category, !category.isEmpty { return category.capitalized }
         return catalog.directoryEntries.first(where: { $0.url == listing.sourceURL.absoluteString })?.category ?? "Other"
@@ -435,7 +490,9 @@ struct DiscoverView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search apps")
         .refreshable { await catalog.refreshEverything() }
+        .sheet(isPresented: $showDownloads) { NavigationStack { DownloadsView() } }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { Button("Downloads", systemImage: "arrow.down.circle") { showDownloads = true } }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Toggle("Recently updated", isOn: $recent)
@@ -512,7 +569,11 @@ struct SourceInfoView: View {
             Section {
                 if let entry { Text(entry.summary); LabeledContent("Developer", value: entry.developer ?? entry.name) }
                 Text(url.absoluteString).font(.caption).textSelection(.enabled)
+                Button("Copy Repo URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString }
                 ShareLink(item: url) { Label("Share source", systemImage: "square.and.arrow.up") }
+                Button("Refresh", systemImage: "arrow.clockwise") { Task { await catalog.retry(url) } }
+                if let date = source?.refreshed { LabeledContent("Last refresh", value: date.formatted(date: .abbreviated, time: .shortened)) }
+                if let issue = catalog.sourceIssues[url.absoluteString] { Text("Source: " + issue).font(.caption).foregroundStyle(.red) }
                 if let entry, let website = URL(string: entry.website), website.scheme == "https" { Link("Website", destination: website) }
             }
             Section("Apps") {
@@ -523,75 +584,80 @@ struct SourceInfoView: View {
     }
 }
 
+struct SourceItem: Identifiable {
+    let url: URL
+    let name: String
+    let source: Source?
+    let entry: DirectoryEntry?
+    var id: String { url.absoluteString }
+}
+
 struct CommunityDirectoryView: View {
     @EnvironmentObject private var catalog: CatalogStore
     @State private var query = ""
     @State private var adding = false
-    @State private var removing: Source?
-    private var custom: [Source] {
-        let directory = Set(catalog.directoryEntries.map(\.url))
-        return catalog.sources.filter { !directory.contains($0.id) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
+    @State private var removing: SourceItem?
+    private var allItems: [SourceItem] {
+        let entries = catalog.directoryEntries.compactMap { entry -> SourceItem? in
+            guard let url = URL(string: entry.url) else { return nil }
+            return SourceItem(url: url, name: entry.name, source: catalog.allSources.first { $0.url == url }, entry: entry)
+        }
+        let ids = Set(entries.map(\.id))
+        let custom = catalog.sources.filter { !ids.contains($0.id) }.map { SourceItem(url: $0.url, name: $0.name, source: $0, entry: nil) }
+        return (entries + custom).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
-    private var entries: [DirectoryEntry] {
-        catalog.directoryEntries.filter { query.isEmpty || [$0.name, $0.developer ?? "", $0.category].contains { $0.localizedCaseInsensitiveContains(query) } }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
+    private var items: [SourceItem] { allItems.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.url.absoluteString.localizedCaseInsensitiveContains(query) } }
+    private func enabled(_ item: SourceItem) -> Bool { item.entry == nil || !catalog.hiddenCommunity.contains(item.id) }
     var body: some View {
         List {
-            Section("My sources") {
-                ForEach(custom) { source in
-                    HStack(spacing: 10) {
-                        NavigationLink { SourceInfoView(url: source.url, name: source.name, entry: nil) } label: {
-                            HStack {
-                                FeedIcon(source: source)
-                                VStack(alignment: .leading) {
-                                    Text(source.name).font(.headline)
-                                    Text("\(source.apps.count) apps").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        Button("Remove", role: .destructive) { removing = source }.font(.caption.weight(.medium)).buttonStyle(.borderless)
-                    }
-                }
-                if custom.isEmpty && query.isEmpty { Text("No custom sources").font(.subheadline).foregroundStyle(.secondary) }
-            }
-            Section("Community sources") {
-                ForEach(entries) { entry in
-                    if let url = URL(string: entry.url) {
-                        let source = catalog.allSources.first { $0.id == entry.url }
-                        let enabled = !catalog.hiddenCommunity.contains(entry.url)
+            ForEach(items) { item in
+                HStack(spacing: 10) {
+                    NavigationLink { SourceInfoView(url: item.url, name: item.name, entry: item.entry) } label: {
                         HStack(spacing: 10) {
-                            NavigationLink { SourceInfoView(url: url, name: entry.name, entry: entry) } label: {
-                                HStack {
-                                    FeedIcon(source: source)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.name).font(.headline)
-                                        Text(entry.developer ?? entry.category).font(.caption).foregroundStyle(.secondary)
-                                        if enabled {
-                                            Text(catalog.failedFeeds.contains(entry.url) ? (source == nil ? "Unavailable" : "Cached") : (source.map { "\($0.apps.count) apps" } ?? "Loading…")).font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
+                            FeedIcon(source: item.source)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.name).font(.headline)
+                                if !enabled(item) { Text("Disabled").font(.caption).foregroundStyle(.secondary) }
+                                else if let issue = catalog.sourceIssues[item.id] {
+                                    Text(issue).font(.caption).foregroundStyle(.red).lineLimit(2)
+                                    if let source = item.source { Text("\(source.apps.count) cached apps").font(.caption2).foregroundStyle(.secondary) }
+                                } else { Text(item.source.map { "\($0.apps.count) apps" } ?? "Pending").font(.caption).foregroundStyle(.secondary) }
                             }
-                            Button(enabled ? "Remove" : "Add") { catalog.setCommunityVisible(entry, visible: !enabled) }
-                                .buttonStyle(.borderless).font(.caption.weight(.medium)).foregroundStyle(enabled ? Color.secondary : orbitAccent)
                         }
                     }
+                    Menu {
+                        Button("Copy Repo URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.url.absoluteString }
+                        ShareLink(item: item.url) { Label("Share", systemImage: "square.and.arrow.up") }
+                        if enabled(item) {
+                            Button("Refresh", systemImage: "arrow.clockwise") { Task { await catalog.retry(item.url) } }
+                            Button("Remove", systemImage: "trash", role: .destructive) { removing = item }
+                        } else if let entry = item.entry {
+                            Button("Add", systemImage: "plus") { catalog.setCommunityVisible(entry, visible: true) }
+                        }
+                    } label: { Image(systemName: "ellipsis.circle").font(.title2) }.buttonStyle(.borderless)
                 }
-            }
-            Section {
-                Link("Submit source", destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!)
-                if !catalog.directoryNotice.isEmpty { Text(catalog.directoryNotice).font(.caption).foregroundStyle(.secondary) }
             }
         }
-        .navigationTitle("Community")
+        .navigationTitle("Sources")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search sources")
         .refreshable { await catalog.refreshEverything() }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add source", systemImage: "plus") { adding = true } } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Add source", systemImage: "plus") { adding = true }
+                    Button("Copy all enabled repo URLs", systemImage: "doc.on.doc") { UIPasteboard.general.string = allItems.filter { enabled($0) }.map { $0.url.absoluteString }.joined(separator: "\n") }
+                    Link(destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!) { Label("Submit source", systemImage: "square.and.arrow.up") }
+                } label: { Label("Add", systemImage: "plus.circle") }
+            }
+        }
         .sheet(isPresented: $adding) { AddSourceView() }
-        .confirmationDialog("Remove source?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { source in
-            Button("Remove", role: .destructive) { catalog.remove(source) }
-        } message: { source in Text(source.name) }
+        .confirmationDialog("Remove source?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { item in
+            Button("Remove", role: .destructive) {
+                if let entry = item.entry { catalog.setCommunityVisible(entry, visible: false) }
+                else if let source = item.source { catalog.remove(source) }
+            }
+        } message: { item in Text(item.name) }
     }
 }
 
@@ -600,29 +666,46 @@ struct AddSourceView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
     @State private var loading = false
+    @State private var found: [Source] = []
+    @State private var issues: [String] = []
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Source URL", text: $input)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                } footer: {
-                    Text("Only add sources you trust.")
+                    TextField("Repo or JSON URL", text: $input, axis: .vertical)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(1...5)
+                        .onChange(of: input) { _, _ in found = []; issues = [] }
+                        .disabled(loading)
+                    Button("Paste", systemImage: "clipboard") { if let value = UIPasteboard.general.string { input = value } }.disabled(loading)
+                } footer: { Text("GitHub repos, JSON URLs and compatible source links. One URL per line.") }
+                if loading { ProgressView("Checking sources…") }
+                ForEach(found) { source in
+                    HStack { FeedIcon(source: source); VStack(alignment: .leading) { Text(source.name).font(.headline); Text("\(source.apps.count) apps").font(.caption); Text(source.url.absoluteString).font(.caption2).foregroundStyle(.secondary) } }
                 }
-                if loading { ProgressView("Loading source…") }
-                if let error = catalog.error { Text(error).font(.footnote).foregroundStyle(.red) }
+                ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in Text(issue).font(.caption).foregroundStyle(.red) }
             }
             .navigationTitle("Add source")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        loading = true
-                        Task {
-                            let success = await catalog.add(input)
-                            loading = false
-                            if success { dismiss() }
+                    Button(found.isEmpty ? "Check" : "Add") {
+                        if !found.isEmpty {
+                            for source in found { do { try catalog.insert(source) } catch { issues.append(error.localizedDescription) } }
+                            dismiss()
+                        } else {
+                            loading = true
+                            let urls = input.split(whereSeparator: \.isNewline).map(String.init)
+                            Task {
+                                defer { loading = false }
+                                var seen = Set(catalog.allSources.map(\.id))
+                                for raw in urls.prefix(20) {
+                                    do {
+                                        let source = try await catalog.resolve(raw)
+                                        if seen.insert(source.id).inserted { found.append(source) } else { issues.append(source.name + ": already added") }
+                                    } catch { issues.append("Source: " + error.localizedDescription) }
+                                }
+                            }
                         }
                     }.disabled(loading || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -656,42 +739,53 @@ struct ShareSheet: UIViewControllerRepresentable {
 }
 struct InstallControl: View {
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.openURL) private var openURL
     @AppStorage("orbit.installer") private var installerRaw = OrbitInstaller.sideStore.rawValue
-    @State private var working = false
-    @State private var export: IPAExport?
     @State private var confirm = false
+    @State private var showDownloads = false
     let listing: Listing
     var compact = false
+    var selectedRelease: Release? = nil
     var installer: OrbitInstaller { OrbitInstaller(rawValue: installerRaw) ?? .sideStore }
+    var ipa: URL? {
+        guard listing.app.patreon == nil else { return nil }
+        if let release = selectedRelease {
+            if let min = release.minOSVersion, UIDevice.current.systemVersion.compare(min, options: .numeric) == .orderedAscending { return nil }
+            guard let raw = release.downloadURL, let url = URL(string: raw), url.scheme == "https", url.host != nil else { return nil }
+            return url
+        }
+        return listing.app.ipaURL
+    }
     var body: some View {
-        Button {
-            confirm = true
-        } label: {
-            if working { ProgressView().controlSize(.small) }
-            else {
-                Text(compact ? "Get" : (installer.usesHandoff ? "Install" : "Download")).font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: compact ? nil : .infinity).padding(.horizontal, compact ? 3 : 0)
-            }
+        Button { confirm = true } label: {
+            Text(compact ? "Get" : "Install").font(.subheadline.weight(.semibold))
+                .frame(maxWidth: compact ? nil : .infinity).padding(.horizontal, compact ? 3 : 0)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .controlSize(compact ? .small : .large)
-        .disabled(working || listing.app.ipaURL == nil)
-        .confirmationDialog("Install from \(listing.sourceName)?", isPresented: $confirm, titleVisibility: .visible) {
-            Button(installer.usesHandoff ? "Open " + installer.rawValue : "Download IPA") { run() }
-        } message: { Text("Only install apps you trust.") }
-        .sheet(item: $export, onDismiss: { export = nil }) { item in ShareSheet(url: item.url) }
+        .disabled(ipa == nil)
+        .confirmationDialog("Choose installer", isPresented: $confirm, titleVisibility: .visible) {
+            ForEach([installer] + OrbitInstaller.allCases.filter { $0 != installer }) { choice in
+                Button(choice == .file ? "Download IPA" : choice.rawValue) { run(choice) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(listing.sourceName + " · " + (selectedRelease?.version ?? listing.app.displayVersion)) }
+        .sheet(isPresented: $showDownloads) { NavigationStack { DownloadsView() } }
     }
-    private func run() {
-        switch installer {
+    private func run(_ choice: OrbitInstaller) {
+        guard let ipa else { return }
+        switch choice {
         case .sideStore: handoff("sidestore")
         case .altStore: handoff("altstore-classic")
-        case .liveContainer, .feather, .file: Task { await download() }
+        case .file:
+            downloads.start(name: listing.app.name, version: selectedRelease?.version ?? listing.app.displayVersion, url: ipa)
+            showDownloads = true
         }
     }
     private func handoff(_ scheme: String) {
-        guard let ipa = listing.app.ipaURL else { return }
+        guard let ipa else { return }
         var c = URLComponents()
         c.scheme = scheme
         c.host = "install"
@@ -700,27 +794,8 @@ struct InstallControl: View {
         guard let url = c.url else { return }
         openURL(url) { accepted in
             if !accepted && scheme == "altstore-classic" { handoff("altstore") }
-            else if !accepted { catalog.error = "Installer unavailable. Select Save IPA in Settings." }
+            else if !accepted { catalog.error = "Installation: installer could not be opened. Try Download IPA." }
         }
-    }
-    private func download() async {
-        guard let url = listing.app.ipaURL, !working else { return }
-        working = true
-        defer { working = false }
-        do {
-            let (temporary, response) = try await URLSession.shared.download(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), http.url?.scheme == "https" else { throw CatalogError.invalidResponse }
-            let handle = try FileHandle(forReadingFrom: temporary)
-            let prefix = try handle.read(upToCount: 4)
-            try handle.close()
-            guard prefix == Data([0x50, 0x4b, 0x03, 0x04]) else { throw CatalogError.invalidResponse }
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Orbit-" + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let safe = listing.app.name.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
-            let destination = folder.appendingPathComponent((safe.isEmpty ? "App" : String(safe.prefix(80))) + ".ipa")
-            try FileManager.default.moveItem(at: temporary, to: destination)
-            export = IPAExport(url: destination)
-        } catch { catalog.error = "Download failed: " + error.localizedDescription }
     }
 }
 
@@ -776,6 +851,7 @@ struct AppDetail: View {
                                 Text(version.version ?? "Unknown").font(.subheadline.bold())
                                 if let date = version.date { Text(date).font(.caption).foregroundStyle(.secondary) }
                                 if let notes = version.localizedDescription { Text(notes).font(.subheadline) }
+                                if app.patreon == nil, version.downloadURL != nil { InstallControl(listing: listing, compact: true, selectedRelease: version) }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }
                     }.font(.headline)
@@ -788,10 +864,10 @@ struct AppDetail: View {
                 Menu {
                     Button(catalog.saved.contains(listing.id) ? "Remove from Saved" : "Save", systemImage: "bookmark") { catalog.toggle(listing) }
                     if let url = app.ipaURL {
-                        Button("Copy download link", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
+                        Button("Copy IPA URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString }
                         ShareLink(item: url) { Label("Share download link", systemImage: "square.and.arrow.up") }
                     }
-                    Button("Copy source URL", systemImage: "link") { UIPasteboard.general.url = listing.sourceURL }
+                    Button("Copy Repo URL", systemImage: "link") { UIPasteboard.general.string = listing.sourceURL.absoluteString }
                     NavigationLink { SourceInfoView(url: listing.sourceURL, name: listing.sourceName, entry: catalog.directoryEntries.first { $0.url == listing.sourceURL.absoluteString }) } label: { Label("Source", systemImage: "square.stack") }
                 } label: { Label("More", systemImage: "ellipsis.circle") }
             }
@@ -809,9 +885,7 @@ struct SettingsView: View {
                 Picker("Installer", selection: $installer) {
                     ForEach(OrbitInstaller.allCases) { item in Text(item.rawValue).tag(item.rawValue) }
                 }
-                if installer == OrbitInstaller.liveContainer.rawValue || installer == OrbitInstaller.feather.rawValue {
-                    Text("Downloads open the iOS share sheet. Choose your installer.").font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Choose a default. You can change it for each download.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Appearance") {
                 Picker("Theme", selection: $appearance) {
@@ -823,7 +897,8 @@ struct SettingsView: View {
                 LabeledContent("Apps", value: String(catalog.uniqueListings.count))
             }
             Section("About") {
-                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
+                LabeledContent("Version", value: "0.1.0-alpha.1")
+                LabeledContent("Build", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown")
                 Link("Updates", destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/releases")!)
                 Link("GitHub", destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-")!)
             }
