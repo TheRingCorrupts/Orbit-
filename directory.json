@@ -7,7 +7,8 @@
       "category": "Developer tools",
       "summary": "Linux shell environment for iOS.",
       "website": "https://ish.app/",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "iSH contributors"
     },
     {
       "name": "UTM",
@@ -15,7 +16,8 @@
       "category": "Utilities",
       "summary": "Run virtual machines and classic operating systems.",
       "website": "https://getutm.app/",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "UTM developers"
     },
     {
       "name": "Provenance",
@@ -23,7 +25,8 @@
       "category": "Emulation",
       "summary": "Multi-system retro game emulators.",
       "website": "https://provenance-emu.com/apps/",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "Provenance team"
     },
     {
       "name": "Flycast",
@@ -31,7 +34,8 @@
       "category": "Emulation",
       "summary": "Dreamcast and arcade emulator.",
       "website": "https://github.com/flyinghead/flycast",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "flyinghead"
     },
     {
       "name": "DolphiniOS",
@@ -39,7 +43,8 @@
       "category": "Emulation",
       "summary": "GameCube and Wii emulator; may require JIT.",
       "website": "https://dolphinios.oatmealdome.me/",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "OatmealDome"
     },
     {
       "name": "Yattee",
@@ -47,7 +52,92 @@
       "category": "Entertainment",
       "summary": "Open-source video player for compatible content sources.",
       "website": "https://docs.yattee.stream/docs/app/altstore",
-      "origin": "Developer"
+      "origin": "Developer",
+      "developer": "Yattee contributors"
+    },
+    {
+      "name": "Nuvio",
+      "url": "https://ikenhuub.github.io/ios-streaming-source/nuvio-full.json",
+      "category": "Entertainment",
+      "summary": "Community feed linking unmodified upstream Nuvio builds; play your authorized media.",
+      "website": "https://github.com/NuvioMedia/NuvioMobile",
+      "origin": "Community",
+      "developer": "NuvioMedia",
+      "maintainer": "IkenHuub"
+    },
+    {
+      "name": "Aidoku",
+      "url": "https://raw.githubusercontent.com/Aidoku/Aidoku/altstore/apps.json",
+      "category": "Reading",
+      "summary": "Open-source manga reader for content you have permission to access.",
+      "website": "https://aidoku.app/",
+      "origin": "Developer",
+      "developer": "Skittyblock"
+    },
+    {
+      "name": "Feather",
+      "url": "https://raw.githubusercontent.com/claration/Feather/main/app-repo.json",
+      "category": "Utilities",
+      "summary": "On-device IPA manager and signer using your own certificate.",
+      "website": "https://feather.claration.dev/",
+      "origin": "Developer",
+      "developer": "Feather contributors"
+    },
+    {
+      "name": "AltStore Classic",
+      "url": "https://apps.altstore.io",
+      "category": "Utilities",
+      "summary": "Official classic AltStore source, including Delta and Clip.",
+      "website": "https://altstore.io/",
+      "origin": "Developer",
+      "developer": "AltStore LLC"
+    },
+    {
+      "name": "LiveContainer",
+      "url": "https://raw.githubusercontent.com/LiveContainer/LiveContainer/refs/heads/main/apps.json",
+      "category": "Utilities",
+      "summary": "Open-source container for iOS applications.",
+      "website": "https://github.com/LiveContainer/LiveContainer",
+      "origin": "Developer",
+      "developer": "LiveContainer contributors"
+    }
+  ],
+  "spotlight": [
+    {
+      "name": "Spotify",
+      "developer": "Spotify",
+      "category": "Music",
+      "summary": "Official music and podcast app.",
+      "url": "https://apps.apple.com/it/app/spotify-musica-e-podcast/id324684580",
+      "channel": "App Store",
+      "symbol": "music.note"
+    },
+    {
+      "name": "Stremio",
+      "developer": "Stremio",
+      "category": "Entertainment",
+      "summary": "Official full iOS version via AltStore PAL in supported regions.",
+      "url": "https://blog.stremio.com/stremio-released-on-apple-altstore-for-europe-and-japan/",
+      "channel": "AltStore PAL",
+      "symbol": "play.rectangle"
+    },
+    {
+      "name": "Nuvio",
+      "developer": "NuvioMedia",
+      "category": "Entertainment",
+      "summary": "Open-source media hub. See official installation options and releases.",
+      "url": "https://github.com/NuvioMedia/NuvioMobile",
+      "channel": "Developer website",
+      "symbol": "play.circle"
+    },
+    {
+      "name": "Dystopia for Reddit",
+      "developer": "Dystopia",
+      "category": "Social",
+      "summary": "An alternative Reddit client.",
+      "url": "https://apps.apple.com/it/app/dystopia-for-reddit/id1430599061",
+      "channel": "App Store",
+      "symbol": "bubble.left.and.bubble.right"
     }
   ]
 }
