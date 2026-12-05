@@ -57,13 +57,12 @@
     },
     {
       "name": "Nuvio",
-      "url": "https://ikenhuub.github.io/ios-streaming-source/nuvio-full.json",
+      "url": "https://github.com/NuvioMedia/NuvioMobile/raw/HEAD/store.json",
       "category": "Entertainment",
-      "summary": "Community feed linking unmodified upstream Nuvio builds; play your authorized media.",
+      "summary": "Official Nuvio release feed. Bring your own authorized media sources.",
       "website": "https://github.com/NuvioMedia/NuvioMobile",
-      "origin": "Community",
-      "developer": "NuvioMedia",
-      "maintainer": "IkenHuub"
+      "origin": "Developer",
+      "developer": "NuvioMedia"
     },
     {
       "name": "Aidoku",
@@ -110,7 +109,8 @@
       "summary": "Official music and podcast app.",
       "url": "https://apps.apple.com/it/app/spotify-musica-e-podcast/id324684580",
       "channel": "App Store",
-      "symbol": "music.note"
+      "symbol": "music.note",
+      "appStoreID": 324684580
     },
     {
       "name": "Stremio",
@@ -128,7 +128,8 @@
       "summary": "Open-source media hub. See official installation options and releases.",
       "url": "https://github.com/NuvioMedia/NuvioMobile",
       "channel": "Developer website",
-      "symbol": "play.circle"
+      "symbol": "play.circle",
+      "iconURL": "https://raw.githubusercontent.com/NuvioMedia/NuvioMobile/0.4.11/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/app-icon-1024.png"
     },
     {
       "name": "Dystopia for Reddit",
@@ -137,7 +138,8 @@
       "summary": "An alternative Reddit client.",
       "url": "https://apps.apple.com/it/app/dystopia-for-reddit/id1430599061",
       "channel": "App Store",
-      "symbol": "bubble.left.and.bubble.right"
+      "symbol": "bubble.left.and.bubble.right",
+      "appStoreID": 1430599061
     }
   ]
 }
