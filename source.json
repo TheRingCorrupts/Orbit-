@@ -12,23 +12,23 @@
       "developerName": "Orbit",
       "subtitle": "Your apps. Your universe.",
       "localizedDescription": "Browse multiple iOS app sources, search catalogs, save favourites and hand off installations to SideStore.",
-      "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-10/OrbitIcon.png",
+      "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-11/OrbitIcon.png",
       "tintColor": "8DA7FF",
       "version": "0.2.0",
-      "versionDate": "2026-12-05T05:49:54.751987+00:00",
-      "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-10/Orbit.ipa",
-      "size": 1473713,
+      "versionDate": "2026-12-05T05:51:12.080596+00:00",
+      "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-11/Orbit.ipa",
+      "size": 1513308,
       "versions": [
         {
           "version": "0.2.0",
-          "date": "2026-12-05T05:49:54.751987+00:00",
-          "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-10/Orbit.ipa",
-          "size": 1473713,
+          "date": "2026-12-05T05:51:12.080596+00:00",
+          "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-11/Orbit.ipa",
+          "size": 1513308,
           "minOSVersion": "17.0"
         }
       ]
     }
   ],
   "news": [],
-  "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-10/OrbitIcon.png"
+  "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.2.0-build-11/OrbitIcon.png"
 }
