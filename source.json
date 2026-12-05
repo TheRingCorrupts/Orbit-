@@ -7,26 +7,28 @@
   "tintColor": "8DA7FF",
   "apps": [
     {
-      "name": "LiveContainer",
-      "bundleIdentifier": "com.kdt.livecontainer",
-      "developerName": "LiveContainer Team",
-      "subtitle": "Run iOS apps inside a container",
-      "localizedDescription": "An open-source launcher for iOS applications.",
-      "iconURL": "https://raw.githubusercontent.com/LiveContainer/LiveContainer/main/screenshots/AppIcon1024.png",
-      "tintColor": "0784FC",
-      "version": "3.6.1",
-      "versionDate": "2025-08-19",
-      "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.6.1/LiveContainer.ipa",
-      "size": 4232092,
+      "name": "Orbit",
+      "bundleIdentifier": "com.theringcorrupts.orbit.app",
+      "developerName": "Orbit",
+      "subtitle": "Your apps. Your universe.",
+      "localizedDescription": "Browse multiple iOS app sources, search catalogs, save favourites and hand off installations to SideStore.",
+      "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-build-9/OrbitIcon.png",
+      "tintColor": "8DA7FF",
+      "version": "0.1.0",
+      "versionDate": "2026-12-05T05:42:54.272541+00:00",
+      "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-build-9/Orbit.ipa",
+      "size": 1473713,
       "versions": [
         {
-          "version": "3.6.1",
-          "date": "2025-08-19",
-          "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.6.1/LiveContainer.ipa",
-          "size": 4232092
+          "version": "0.1.0",
+          "date": "2026-12-05T05:42:54.272541+00:00",
+          "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-build-9/Orbit.ipa",
+          "size": 1473713,
+          "minOSVersion": "17.0"
         }
       ]
     }
   ],
-  "news": []
+  "news": [],
+  "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-build-9/OrbitIcon.png"
 }
