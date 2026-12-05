@@ -93,6 +93,12 @@ enum CatalogError: LocalizedError {
 @MainActor
 final class CatalogStore: ObservableObject {
     @Published private(set) var sources: [Source] = []
+    @Published private(set) var communitySources: [Source] = []
+    @Published private(set) var directoryEntries: [DirectoryEntry] = DirectoryEntry.starter
+    @Published private(set) var spotlightApps: [SpotlightApp] = []
+    @Published private(set) var hiddenCommunity: Set<String> = []
+    @Published private(set) var refreshingDirectory = false
+    @Published private(set) var directoryNotice = ""
     @Published private(set) var saved: Set<String> = []
     @Published private(set) var busy: Set<String> = []
     @Published var error: String?
@@ -113,12 +119,20 @@ final class CatalogStore: ObservableObject {
             sources = [Source(url: starterURL, name: "SideStore Community")]
         }
         saved = Set(defaults.stringArray(forKey: "orbit.saved.v1") ?? [])
+        hiddenCommunity = Set(defaults.stringArray(forKey: "orbit.hiddenCommunity.v1") ?? [])
+        if let data = defaults.data(forKey: "orbit.communityFeeds.v1"), let decoded = try? JSONDecoder().decode([Source].self, from: data) { communitySources = decoded }
+        if let data = defaults.data(forKey: "orbit.directory.v1"), let decoded = try? JSONDecoder().decode(SourceDirectory.self, from: data), decoded.schemaVersion == 1 { directoryEntries = decoded.sources; spotlightApps = decoded.spotlight ?? [] }
     }
 
     var listings: [Listing] {
-        sources.flatMap { source in
+        allSources.flatMap { source in
             source.apps.map { Listing(app: $0, sourceName: source.name, sourceURL: source.url) }
         }.sorted { $0.app.name.localizedCaseInsensitiveCompare($1.app.name) == .orderedAscending }
+    }
+
+    var allSources: [Source] {
+        let local = Set(sources.map(\.id))
+        return sources + communitySources.filter { !local.contains($0.id) && !hiddenCommunity.contains($0.id) }
     }
 
     var uniqueListings: [Listing] {
@@ -136,7 +150,9 @@ final class CatalogStore: ObservableObject {
     func start() async {
         guard !started else { return }
         started = true
-        await refreshAll()
+        async let personal: Void = refreshAll()
+        await refreshDirectory()
+        await personal
     }
 
     func add(_ input: String) async -> Bool {
@@ -153,7 +169,7 @@ final class CatalogStore: ObservableObject {
         if sources.contains(where: { $0.url == url }) { error = "This source is already added."; return false }
         do {
             let newSource = try await load(url)
-            if !sources.contains(where: { $0.url == url }) { sources.append(newSource); persist() }
+            if !sources.contains(where: { $0.url == url }) { sources.append(newSource); hiddenCommunity.remove(url.absoluteString); saveHidden(); persist() }
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
@@ -176,7 +192,71 @@ final class CatalogStore: ObservableObject {
 
     func remove(_ source: Source) {
         sources.removeAll { $0.id == source.id }
+        if directoryEntries.contains(where: { $0.url == source.id }) { hiddenCommunity.insert(source.id); saveHidden() }
         persist()
+    }
+
+    private func saveHidden() { defaults.set(Array(hiddenCommunity), forKey: "orbit.hiddenCommunity.v1") }
+
+    func setCommunityVisible(_ entry: DirectoryEntry, visible: Bool) {
+        if visible { hiddenCommunity.remove(entry.url) }
+        else { hiddenCommunity.insert(entry.url); sources.removeAll { $0.id == entry.url }; persist() }
+        saveHidden()
+        if visible { Task { await refreshDirectory() } }
+    }
+
+    func refreshEverything() async {
+        async let personal: Void = refreshAll()
+        await refreshDirectory()
+        await personal
+    }
+
+    func refreshDirectory() async {
+        guard !refreshingDirectory else { return }
+        refreshingDirectory = true
+        defer { refreshingDirectory = false }
+        do {
+            let url = URL(string: "https://raw.githubusercontent.com/TheRingCorrupts/Orbit-/main/directory.json")!
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), http.url?.scheme == "https", data.count < 2 * 1024 * 1024 else { throw CatalogError.invalidResponse }
+            let directory = try JSONDecoder().decode(SourceDirectory.self, from: data)
+            guard directory.schemaVersion == 1 else { throw CatalogError.invalidResponse }
+            var seen = Set<String>()
+            directoryEntries = directory.sources.filter { entry in
+                guard let url = URL(string: entry.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return false }
+                return seen.insert(entry.url).inserted
+            }
+            spotlightApps = (directory.spotlight ?? []).filter { URL(string: $0.url)?.scheme == "https" }
+            let clean = SourceDirectory(schemaVersion: 1, sources: directoryEntries, spotlight: spotlightApps)
+            if let data = try? JSONEncoder().encode(clean) { defaults.set(data, forKey: "orbit.directory.v1") }
+            let allowed = Set(directoryEntries.map(\.url))
+            communitySources.removeAll { !allowed.contains($0.id) }
+            directoryNotice = ""
+        } catch { directoryNotice = "Using cached or bundled directory." }
+        // Fetch independently: one broken source must not prevent the others from loading.
+        let subscribed = Set(sources.map(\.id))
+        let targets = directoryEntries.filter { !hiddenCommunity.contains($0.url) && !subscribed.contains($0.url) }
+        var failed = 0
+        for start in stride(from: 0, to: targets.count, by: 4) {
+            let batch = Array(targets[start..<min(start + 4, targets.count)])
+            await withTaskGroup(of: (String, Source?).self) { group in
+                for entry in batch {
+                    group.addTask { [self] in
+                        guard let url = URL(string: entry.url) else { return (entry.url, nil) }
+                        return (entry.url, try? await self.load(url))
+                    }
+                }
+                for await (id, result) in group {
+                    if let result {
+                        communitySources.removeAll { $0.id == id }
+                        communitySources.append(result)
+                    } else { failed += 1 }
+                }
+            }
+        }
+        if let data = try? JSONEncoder().encode(communitySources) { defaults.set(data, forKey: "orbit.communityFeeds.v1") }
+        if failed > 0 { directoryNotice = "Some feeds unavailable (\(failed)); showing cached apps where available." }
     }
 
     func preview(_ raw: String) async -> Source? {
@@ -236,7 +316,7 @@ struct RootView: View {
 
 struct AppIcon: View {
     let app: CatalogApp
-    var size: CGFloat = 56
+    var size: CGFloat = 46
     var body: some View {
         AsyncImage(url: app.iconURL.flatMap { raw in
             guard let url = URL(string: raw), url.scheme == "https" else { return nil as URL? }
@@ -267,8 +347,7 @@ struct AppRow: View {
                     Text(listing.app.name).font(.headline).lineLimit(1)
                     Text(listing.app.developerName ?? listing.sourceName)
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    Text(listing.app.subtitle ?? listing.sourceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Text(listing.sourceName).font(.caption2).foregroundStyle(.secondary)
+                    Text(listing.sourceName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 Text(listing.app.displayVersion).font(.caption).foregroundStyle(.secondary)
@@ -282,46 +361,135 @@ struct DiscoverView: View {
     @State private var search = ""
     @State private var recent = false
     @State private var showDuplicates = false
+    @State private var category = "All"
+    @State private var onlyInstallable = false
+
+    private var categories: [String] {
+        ["All"] + Array(Set(catalog.uniqueListings.compactMap(\.app.category) + catalog.spotlightApps.map(\.category))).filter { !$0.isEmpty }.sorted()
+    }
+
     private var filtered: [Listing] {
         let base = showDuplicates ? catalog.listings : catalog.uniqueListings
         let result = base.filter { listing in
-            search.isEmpty || [listing.app.name, listing.app.developerName ?? "", listing.app.subtitle ?? "", listing.app.category ?? "", listing.sourceName].contains { $0.localizedCaseInsensitiveContains(search) }
+            (category == "All" || listing.app.category?.localizedCaseInsensitiveCompare(category) == .orderedSame) &&
+            (!onlyInstallable || listing.app.ipaURL != nil) &&
+            (search.isEmpty || [listing.app.name, listing.app.developerName ?? "", listing.app.subtitle ?? "", listing.app.category ?? "", listing.sourceName].contains { $0.localizedCaseInsensitiveContains(search) })
         }
         return recent ? result.sorted { $0.app.date > $1.app.date } : result
     }
+
+    private var featured: [SpotlightApp] {
+        guard !onlyInstallable else { return [] }
+        let names = Set(catalog.uniqueListings.map { $0.app.name.lowercased() })
+        return catalog.spotlightApps.filter { app in
+            !names.contains(app.name.lowercased()) &&
+            (category == "All" || app.category.localizedCaseInsensitiveCompare(category) == .orderedSame) &&
+            (search.isEmpty || [app.name, app.developer, app.category].contains { $0.localizedCaseInsensitiveContains(search) })
+        }
+    }
+
     var body: some View {
         List {
-            if search.isEmpty {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Image(systemName: "sparkle").font(.title2)
-                        Text("Your apps.\nYour universe.").font(.largeTitle.bold())
-                        Text("\(catalog.uniqueListings.count) apps across \(catalog.sources.count) \(catalog.sources.count == 1 ? "source" : "sources")").font(.subheadline)
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(categories, id: \.self) { name in
+                            Button { category = name } label: {
+                                Text(name).font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(category == name ? orbitAccent.opacity(0.23) : Color.secondary.opacity(0.10), in: Capsule())
+                            }.buttonStyle(.plain)
+                        }
                     }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(22)
-                    .background(LinearGradient(colors: [Color(red: 0.10, green: 0.13, blue: 0.27), orbitAccent], startPoint: .bottomLeading, endPoint: .topTrailing), in: RoundedRectangle(cornerRadius: 22))
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                }.listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear)
+                HStack {
+                    Text("\(catalog.uniqueListings.count + featured.count) apps · \(catalog.allSources.count) feeds").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if catalog.refreshingDirectory { ProgressView().controlSize(.small) }
+                    if !catalog.directoryNotice.isEmpty { Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityLabel(catalog.directoryNotice) }
+                }.listRowBackground(Color.clear)
+            }
+            if !featured.isEmpty && !recent {
+                Section("Featured") {
+                    ForEach(featured) { app in SpotlightRow(app: app) }
                 }
             }
-            Section(recent ? "Recently updated" : "All apps") {
-                if filtered.isEmpty {
-                    ContentUnavailableView(search.isEmpty ? "No apps yet" : "No results", systemImage: "magnifyingglass", description: Text(search.isEmpty ? "Add a source or pull down to refresh." : "Try another search."))
+            Section(recent ? "Recently updated" : "Browse apps") {
+                if filtered.isEmpty && featured.isEmpty {
+                    if catalog.refreshingDirectory { ProgressView("Loading apps…") }
+                    else { ContentUnavailableView("No apps found", systemImage: "magnifyingglass", description: Text("Try another search or category.")) }
                 }
                 ForEach(filtered) { AppRow(listing: $0) }
+                if recent { ForEach(featured) { app in SpotlightRow(app: app) } }
             }
         }
-        .navigationTitle("Orbit")
-        .searchable(text: $search, prompt: "Search apps and sources")
-        .refreshable { await catalog.refreshAll() }
+        .navigationTitle("Discover")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Apps, developers, sources")
+        .refreshable { await catalog.refreshEverything() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Toggle("Recently updated", isOn: $recent)
                     Toggle("Show duplicate listings", isOn: $showDuplicates)
+                    Toggle("IPA downloads only", isOn: $onlyInstallable)
                 } label: { Label("Sort and filter", systemImage: "line.3.horizontal.decrease.circle") }
+            }
+        }
+    }
+}
+
+struct SpotlightIcon: View {
+    let app: SpotlightApp
+    @State private var resolved: URL?
+    var size: CGFloat = 46
+    private var directURL: URL? {
+        guard let raw = app.iconURL, let url = URL(string: raw), url.scheme == "https" else { return nil }
+        return url
+    }
+    var body: some View {
+        AsyncImage(url: directURL ?? resolved) { phase in
+            if let image = phase.image { image.resizable().scaledToFill() }
+            else {
+                RoundedRectangle(cornerRadius: size * 0.22).fill(orbitAccent.opacity(0.14))
+                    .overlay { Image(systemName: app.symbol).font(.system(size: size * 0.42)).foregroundStyle(orbitAccent) }
+            }
+        }.frame(width: size, height: size)
+         .clipShape(RoundedRectangle(cornerRadius: size * 0.22))
+         .task(id: app.id) {
+            guard directURL == nil, let id = app.appStoreID,
+                  let url = URL(string: "https://itunes.apple.com/lookup?id=\(id)&country=it") else { return }
+            struct Result: Decodable { let artworkUrl100: String? }
+            struct Response: Decodable { let results: [Result] }
+            if let (data, _) = try? await URLSession.shared.data(from: url),
+               let response = try? JSONDecoder().decode(Response.self, from: data),
+               let raw = response.results.first?.artworkUrl100,
+               let url = URL(string: raw), url.scheme == "https" { resolved = url }
+         }
+    }
+}
+
+struct SpotlightRow: View {
+    let app: SpotlightApp
+    var body: some View {
+        NavigationLink {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack { SpotlightIcon(app: app, size: 78); VStack(alignment: .leading) { Text(app.name).font(.title2.bold()); Text(app.developer).foregroundStyle(.secondary) } }
+                    Text(app.summary)
+                    if let url = URL(string: app.url), url.scheme == "https" { Link("Open " + app.channel, destination: url).buttonStyle(.borderedProminent) }
+                    Text("Official or upstream distribution link; this is not an Orbit-hosted IPA.").font(.footnote).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            }.navigationTitle(app.name).navigationBarTitleDisplayMode(.inline)
+        } label: {
+            HStack(spacing: 10) {
+                SpotlightIcon(app: app)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app.name).font(.headline)
+                    Text(app.developer).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(app.channel).font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -355,6 +523,8 @@ struct SpotlightApp: Codable, Identifiable {
     let url: String
     let channel: String
     let symbol: String
+    var iconURL: String? = nil
+    var appStoreID: Int? = nil
     var id: String { url }
 }
 struct SourceDirectory: Codable {
@@ -365,171 +535,67 @@ struct SourceDirectory: Codable {
 
 struct CommunityDirectoryView: View {
     @EnvironmentObject private var catalog: CatalogStore
-    @State private var entries = DirectoryEntry.starter
-    @State private var spotlight: [SpotlightApp] = []
-    @State private var section = "Apps"
-    @State private var removing: Source?
-    @State private var previews: [String: Source] = [:]
     @State private var query = ""
-    @State private var adding = Set<String>()
-    @State private var loading = false
-    @State private var status = ""
-    @State private var selected: DirectoryEntry?
-    private let directoryURL = URL(string: "https://raw.githubusercontent.com/TheRingCorrupts/Orbit-/main/directory.json")!
-    private let submissionURL = URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!
+    @State private var section = "Sources"
     private var filtered: [DirectoryEntry] {
-        entries.filter { item in
+        catalog.directoryEntries.filter { item in
             query.isEmpty || [item.name, item.category, item.summary, item.developer ?? "", item.maintainer ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
-        }
+        }.sorted { (section == "Developers" ? ($0.developer ?? $0.name) : $0.name).localizedCaseInsensitiveCompare(section == "Developers" ? ($1.developer ?? $1.name) : $1.name) == .orderedAscending }
     }
-
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Find your next favourite app", systemImage: "sparkles").font(.headline)
-                    Text("Explore independent developers and community suggestions. Add only the sources you want.").font(.subheadline).foregroundStyle(.secondary)
-                }.padding(.vertical, 8)
-                Link(destination: submissionURL) { Label("Submit a source", systemImage: "person.crop.circle.badge.plus") }
-                if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-                if loading { ProgressView("Refreshing directory…") }
-            }
-            Section {
                 Picker("Browse", selection: $section) {
-                    Text("Apps").tag("Apps")
                     Text("Sources").tag("Sources")
                     Text("Developers").tag("Developers")
                 }.pickerStyle(.segmented)
+                if !catalog.directoryNotice.isEmpty { Text(catalog.directoryNotice).font(.caption).foregroundStyle(.secondary) }
             }
-            if section == "Apps" {
-                Section("Featured apps") {
-                    ForEach(spotlight.filter { query.isEmpty || [$0.name, $0.developer, $0.category].contains { $0.localizedCaseInsensitiveContains(query) } }) { app in
+            Section {
+                ForEach(filtered) { entry in
+                    HStack(spacing: 10) {
                         NavigationLink {
-                            VStack(alignment: .leading, spacing: 18) {
-                                Label(app.name, systemImage: app.symbol).font(.largeTitle.bold())
-                                Text(app.developer).foregroundStyle(.secondary)
-                                Text(app.summary)
-                                if let url = URL(string: app.url), url.scheme == "https" {
-                                    Link("Open " + app.channel, destination: url).buttonStyle(.borderedProminent)
+                            List {
+                                Section {
+                                    Text(entry.summary)
+                                    LabeledContent("Developer", value: entry.developer ?? entry.name)
+                                    if let owner = entry.maintainer { LabeledContent("Maintainer", value: owner) }
+                                    if let url = URL(string: entry.website), url.scheme == "https" { Link("Website", destination: url) }
+                                    if let url = URL(string: entry.url), url.scheme == "https" { ShareLink(item: url) { Label("Share feed", systemImage: "square.and.arrow.up") } }
+                                    Toggle("Show in Discover", isOn: Binding(get: { !catalog.hiddenCommunity.contains(entry.url) }, set: { catalog.setCommunityVisible(entry, visible: $0) }))
                                 }
-                                Text("This listing opens the original distribution channel, not an Orbit-hosted IPA.").font(.footnote).foregroundStyle(.secondary)
-                                Spacer()
-                            }.padding().navigationTitle(app.name)
+                                Section("Apps") {
+                                    ForEach(catalog.listings.filter { $0.sourceURL.absoluteString == entry.url }) { AppRow(listing: $0) }
+                                }
+                            }.navigationTitle(entry.name).navigationBarTitleDisplayMode(.inline)
                         } label: {
-                            HStack {
-                                Image(systemName: app.symbol).font(.title2).foregroundStyle(orbitAccent).frame(width: 44)
-                                VStack(alignment: .leading) {
-                                    Text(app.name).font(.headline)
-                                    Text(app.developer).font(.subheadline).foregroundStyle(.secondary)
-                                    Text(app.channel).font(.caption).foregroundStyle(.secondary)
-                                }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(section == "Developers" ? (entry.developer ?? entry.name) : entry.name).font(.headline)
+                                Text(section == "Developers" ? entry.name : (entry.developer ?? entry.category)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
-                }
-                Section("Apps from community feeds") {
-                    if previews.isEmpty { Text("Open a source to preview its apps, or add it to your catalog.").foregroundStyle(.secondary) }
-                    ForEach(filtered) { entry in
-                        DisclosureGroup {
-                            if let source = catalog.sources.first(where: { $0.url.absoluteString == entry.url }) ?? previews[entry.id] {
-                                ForEach(source.apps.map { Listing(app: $0, sourceName: source.name, sourceURL: source.url) }) { AppRow(listing: $0) }
-                                if source.apps.isEmpty { Text("No compatible apps found.").foregroundStyle(.secondary) }
-                            } else {
-                                Button("Load apps") { Task { if let source = await catalog.preview(entry.url) { previews[entry.id] = source } } }
-                            }
+                        Button {
+                            catalog.setCommunityVisible(entry, visible: catalog.hiddenCommunity.contains(entry.url))
                         } label: {
-                            VStack(alignment: .leading) {
-                                Text(entry.name)
-                                Text(entry.developer ?? entry.origin).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            } else {
-                ForEach(Array(Set(filtered.map { section == "Developers" ? ($0.developer ?? $0.name) : $0.category })).sorted(), id: \.self) { group in
-                    Section(group) {
-                        ForEach(filtered.filter { (section == "Developers" ? ($0.developer ?? $0.name) : $0.category) == group }) { entry in
-                            VStack(alignment: .leading, spacing: 9) {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.name).font(.headline)
-                                        Text(entry.developer ?? entry.origin).font(.subheadline).foregroundStyle(.secondary)
-                                        if let maintainer = entry.maintainer { Text("Feed by " + maintainer).font(.caption).foregroundStyle(.secondary) }
-                                    }
-                                    Spacer()
-                                    if let source = catalog.sources.first(where: { $0.url.absoluteString == entry.url }) {
-                                        Button("Remove", role: .destructive) { removing = source }.buttonStyle(.bordered)
-                                    } else if adding.contains(entry.id) {
-                                        ProgressView()
-                                    } else {
-                                        Button("Add") { selected = entry }.buttonStyle(.bordered).tint(orbitAccent)
-                                    }
-                                }
-                                Text(entry.summary).font(.subheadline).foregroundStyle(.secondary)
-                                if let url = URL(string: entry.website), url.scheme == "https" {
-                                    Link("Developer website", destination: url).font(.caption)
-                                }
-                                if let url = URL(string: entry.url), url.scheme == "https" {
-                                    ShareLink(item: url) { Label("Share source", systemImage: "square.and.arrow.up").font(.caption) }
-                                }
-                            }.padding(.vertical, 4)
-                        }
+                            Image(systemName: catalog.hiddenCommunity.contains(entry.url) ? "plus.circle" : "minus.circle").font(.title2)
+                        }.buttonStyle(.borderless)
+                        .accessibilityLabel(catalog.hiddenCommunity.contains(entry.url) ? "Show in Discover" : "Hide from Discover")
                     }
                 }
             }
             Section {
-                Text("Listings are suggestions, not malware certification. Community submissions are reviewed by maintainers before publication. Source contents can change; install only apps you trust and are entitled to use.").font(.footnote).foregroundStyle(.secondary)
+                Text("Community feeds appear in Discover automatically. Hide a feed here to exclude its apps. Only install software from sources you trust.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Community")
-        .searchable(text: $query, prompt: "Search the directory")
-        .task { await reload() }
-        .refreshable { await reload() }
-        .confirmationDialog("Remove source?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { source in
-            Button("Remove " + source.name, role: .destructive) { catalog.remove(source) }
-        } message: { _ in Text("This removes its apps from your catalog. You can add the source again later.") }
-        .confirmationDialog("Add this source?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), titleVisibility: .visible, presenting: selected) { entry in
-            Button("Add " + entry.name) {
-                adding.insert(entry.id)
-                Task {
-                    _ = await catalog.add(entry.url)
-                    adding.remove(entry.id)
-                }
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Find sources or developers")
+        .refreshable { await catalog.refreshDirectory() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Link(destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!) { Label("Submit source", systemImage: "plus.circle") }
             }
-        } message: { entry in
-            Text(entry.url + "\n\nThis feed is hosted by a third party.")
         }
-    }
-
-    private func reload() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
-        let key = "orbit.directory.v1"
-        if let cache = UserDefaults.standard.data(forKey: key),
-           let saved = try? JSONDecoder().decode(SourceDirectory.self, from: cache), saved.schemaVersion == 1 {
-            entries = saved.sources
-            spotlight = saved.spotlight ?? []
-        }
-        do {
-            var request = URLRequest(url: directoryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  http.url?.scheme == "https", data.count < 2 * 1024 * 1024 else { throw CatalogError.invalidResponse }
-            let directory = try JSONDecoder().decode(SourceDirectory.self, from: data)
-            guard directory.schemaVersion == 1 else { throw CatalogError.invalidResponse }
-            var seen = Set<String>()
-            entries = directory.sources.filter { item in
-                guard let url = URL(string: item.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return false }
-                return seen.insert(item.id).inserted
-            }
-            spotlight = (directory.spotlight ?? []).filter { URL(string: $0.url)?.scheme == "https" }
-            if let clean = try? JSONEncoder().encode(SourceDirectory(schemaVersion: 1, sources: entries, spotlight: spotlight)) {
-                UserDefaults.standard.set(clean, forKey: key)
-            }
-            status = "\(entries.count) suggested sources"
-        } catch { status = "Directory unavailable. Showing saved or bundled suggestions." }
     }
 }
 
@@ -570,10 +636,6 @@ struct SourcesView: View {
                     .contextMenu { Button("Remove source", role: .destructive) { removing = source }; ShareLink(item: source.url) }
                 }
             }
-            Section("Explore") {
-                NavigationLink { CommunityDirectoryView() } label: { Label("Explore community sources", systemImage: "globe.americas") }
-                Link(destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!) { Label("Submit a source", systemImage: "person.crop.circle.badge.plus") }
-            }
             Section("Add a source") {
                 Button { adding = true } label: { Label("Enter source URL", systemImage: "plus.circle") }
                 Button("Add Orbit's original catalog") {
@@ -581,7 +643,8 @@ struct SourcesView: View {
                 }
             }
         }
-        .navigationTitle("Sources")
+        .navigationTitle("My Sources")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { adding = true } } }
         .refreshable { await catalog.refreshAll() }
         .sheet(isPresented: $adding) { AddSourceView() }
@@ -750,7 +813,7 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section("Catalog") {
-                Button { Task { await catalog.refreshAll() } } label: { Label("Refresh all sources", systemImage: "arrow.clockwise") }
+                Button { Task { await catalog.refreshEverything() } } label: { Label("Refresh all sources", systemImage: "arrow.clockwise") }
                 LabeledContent("Sources", value: String(catalog.sources.count))
                 LabeledContent("Unique apps", value: String(catalog.uniqueListings.count))
             }
