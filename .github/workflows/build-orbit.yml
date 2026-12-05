@@ -7,9 +7,14 @@ on:
       - '.github/workflows/build-orbit.yml'
 permissions:
   contents: read
+concurrency:
+  group: orbit-build-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -35,3 +40,49 @@ jobs:
           name: Orbit-unsigned-IPA
           path: ${{ runner.temp }}/ipa/Orbit.ipa
           if-no-files-found: error
+      - name: Publish Orbit preview and update source
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$RUNNER_TEMP/ipa/Payload/Orbit.app/Info.plist")"
+          TAG="orbit-v$VERSION-build-${GITHUB_RUN_NUMBER}"
+          export VERSION TAG
+          ICON="iOS/Orbit/Assets.xcassets/AppIcon.appiconset/OrbitIcon.png"
+          IPA="$RUNNER_TEMP/ipa/Orbit.ipa"
+          export IPA
+          gh release create "$TAG" "$IPA" "$ICON" --target "$GITHUB_SHA" --title "Orbit $VERSION (build $GITHUB_RUN_NUMBER)" --notes "Unsigned development preview for SideStore. Requires iOS 17 or later. Device testing pending." --prerelease
+          git fetch origin main
+          git checkout -B main origin/main
+          python3 - <<'PY'
+          import json, os, datetime, pathlib
+          p = pathlib.Path("source.json")
+          source = json.loads(p.read_text())
+          base = "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/releases/download/" + os.environ["TAG"] + "/"
+          version = os.environ["VERSION"]
+          date = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          size = pathlib.Path(os.environ["IPA"]).stat().st_size
+          app = {
+              "name": "Orbit",
+              "bundleIdentifier": "com.theringcorrupts.orbit.app",
+              "developerName": "Orbit",
+              "subtitle": "Your apps. Your universe.",
+              "localizedDescription": "Browse multiple iOS app sources, search catalogs, save favourites and hand off installations to SideStore.",
+              "iconURL": base + "OrbitIcon.png",
+              "tintColor": "8DA7FF",
+              "version": version,
+              "versionDate": date,
+              "downloadURL": base + "Orbit.ipa",
+              "size": size,
+              "versions": [{"version": version, "date": date, "downloadURL": base + "Orbit.ipa", "size": size, "minOSVersion": "17.0"}]
+          }
+          source["iconURL"] = app["iconURL"]
+          source["apps"] = [app] + [a for a in source.get("apps", []) if a.get("bundleIdentifier") not in {"com.kdt.livecontainer", app["bundleIdentifier"]}]
+          p.write_text(json.dumps(source, indent=2) + "\n")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git commit -m "Publish Orbit $VERSION source listing"
+          git push origin main
