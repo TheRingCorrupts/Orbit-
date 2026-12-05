@@ -287,7 +287,7 @@ struct DiscoverView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Image(systemName: "sparkle").font(.title2)
                         Text("Your apps.\nYour universe.").font(.largeTitle.bold())
-                        Text("\(catalog.uniqueListings.count) apps across \(catalog.sources.count) sources").font(.subheadline)
+                        Text("\(catalog.uniqueListings.count) apps across \(catalog.sources.count) \(catalog.sources.count == 1 ? "source" : "sources")").font(.subheadline)
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,6 +315,133 @@ struct DiscoverView: View {
                 } label: { Label("Sort and filter", systemImage: "line.3.horizontal.decrease.circle") }
             }
         }
+    }
+}
+
+struct DirectoryEntry: Codable, Identifiable, Hashable {
+    let name: String
+    let url: String
+    let category: String
+    let summary: String
+    let website: String
+    let origin: String
+    var id: String { url }
+    static let starter: [DirectoryEntry] = [
+        DirectoryEntry(name: "iSH", url: "https://ish.app/altstore.json", category: "Developer tools", summary: "Linux shell environment for iOS.", website: "https://ish.app/", origin: "Developer"),
+        DirectoryEntry(name: "UTM", url: "https://alt.getutm.app/", category: "Utilities", summary: "Run virtual machines and classic operating systems.", website: "https://getutm.app/", origin: "Developer"),
+        DirectoryEntry(name: "Provenance", url: "https://provenance-emu.com/apps.json", category: "Emulation", summary: "Multi-system retro game emulators.", website: "https://provenance-emu.com/apps/", origin: "Developer"),
+        DirectoryEntry(name: "Flycast", url: "https://flyinghead.github.io/flycast-builds/altstore.json", category: "Emulation", summary: "Dreamcast and arcade emulator.", website: "https://github.com/flyinghead/flycast", origin: "Developer"),
+        DirectoryEntry(name: "DolphiniOS", url: "https://altstore.oatmealdome.me/", category: "Emulation", summary: "GameCube and Wii emulator; may require JIT.", website: "https://dolphinios.oatmealdome.me/", origin: "Developer"),
+        DirectoryEntry(name: "Yattee", url: "https://dl.yattee.stream/altstore.json", category: "Entertainment", summary: "Open-source video player for compatible content sources.", website: "https://docs.yattee.stream/docs/app/altstore", origin: "Developer")
+    ]
+}
+
+struct SourceDirectory: Codable {
+    let schemaVersion: Int
+    let sources: [DirectoryEntry]
+}
+
+struct CommunityDirectoryView: View {
+    @EnvironmentObject private var catalog: CatalogStore
+    @State private var entries = DirectoryEntry.starter
+    @State private var query = ""
+    @State private var adding = Set<String>()
+    @State private var loading = false
+    @State private var status = ""
+    @State private var selected: DirectoryEntry?
+    private let directoryURL = URL(string: "https://raw.githubusercontent.com/TheRingCorrupts/Orbit-/main/directory.json")!
+    private let submissionURL = URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!
+    private var filtered: [DirectoryEntry] {
+        entries.filter { item in
+            query.isEmpty || [item.name, item.category, item.summary].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Find your next favourite app", systemImage: "sparkles").font(.headline)
+                    Text("Explore independent developers and community suggestions. Add only the sources you want.").font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.vertical, 8)
+                Link(destination: submissionURL) { Label("Submit a source", systemImage: "person.crop.circle.badge.plus") }
+                if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+                if loading { ProgressView("Refreshing directory…") }
+            }
+            ForEach(Array(Set(filtered.map(\.category))).sorted(), id: \.self) { category in
+                Section(category) {
+                    ForEach(filtered.filter { $0.category == category }) { entry in
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.name).font(.headline)
+                                    Text(entry.origin + " source").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if catalog.sources.contains(where: { $0.url.absoluteString == entry.url }) {
+                                    Label("Added", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                                } else if adding.contains(entry.id) {
+                                    ProgressView()
+                                } else {
+                                    Button("Add") { selected = entry }.buttonStyle(.bordered).tint(orbitAccent)
+                                }
+                            }
+                            Text(entry.summary).font(.subheadline).foregroundStyle(.secondary)
+                            if let url = URL(string: entry.website), url.scheme == "https" {
+                                Link("Developer website", destination: url).font(.caption)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                }
+            }
+            Section {
+                Text("Listings are suggestions, not malware certification. Community submissions are reviewed by maintainers before publication. Source contents can change; install only apps you trust and are entitled to use.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Explore sources")
+        .searchable(text: $query, prompt: "Search the directory")
+        .task { await reload() }
+        .refreshable { await reload() }
+        .confirmationDialog("Add this source?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), titleVisibility: .visible, presenting: selected) { entry in
+            Button("Add " + entry.name) {
+                adding.insert(entry.id)
+                Task {
+                    _ = await catalog.add(entry.url)
+                    adding.remove(entry.id)
+                }
+            }
+        } message: { entry in
+            Text(entry.url + "\n\nThis feed is hosted by a third party.")
+        }
+    }
+
+    private func reload() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        let key = "orbit.directory.v1"
+        if let cache = UserDefaults.standard.data(forKey: key),
+           let saved = try? JSONDecoder().decode(SourceDirectory.self, from: cache), saved.schemaVersion == 1 {
+            entries = saved.sources
+        }
+        do {
+            var request = URLRequest(url: directoryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  http.url?.scheme == "https", data.count < 2 * 1024 * 1024 else { throw CatalogError.invalidResponse }
+            let directory = try JSONDecoder().decode(SourceDirectory.self, from: data)
+            guard directory.schemaVersion == 1 else { throw CatalogError.invalidResponse }
+            var seen = Set<String>()
+            entries = directory.sources.filter { item in
+                guard let url = URL(string: item.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return false }
+                return seen.insert(item.id).inserted
+            }
+            if let clean = try? JSONEncoder().encode(SourceDirectory(schemaVersion: 1, sources: entries)) {
+                UserDefaults.standard.set(clean, forKey: key)
+            }
+            status = "\(entries.count) suggested sources"
+        } catch { status = "Directory unavailable. Showing saved or bundled suggestions." }
     }
 }
 
@@ -350,6 +477,10 @@ struct SourcesView: View {
                     }
                     .swipeActions { Button("Remove", role: .destructive) { catalog.remove(source) } }
                 }
+            }
+            Section("Explore") {
+                NavigationLink { CommunityDirectoryView() } label: { Label("Explore community sources", systemImage: "globe.americas") }
+                Link(destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!) { Label("Submit a source", systemImage: "person.crop.circle.badge.plus") }
             }
             Section("Add a source") {
                 Button { adding = true } label: { Label("Enter source URL", systemImage: "plus.circle") }
@@ -504,7 +635,7 @@ struct SettingsView: View {
                 LabeledContent("Unique apps", value: String(catalog.uniqueListings.count))
             }
             Section("About Orbit") {
-                LabeledContent("Version", value: "0.1.0")
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
                 Link("GitHub repository", destination: URL(string: "https://github.com/TheRingCorrupts/Orbit-")!)
                 Link("SideStore documentation", destination: URL(string: "https://docs.sidestore.io")!)
                 Text("Orbit is a source browser, not a signing service. Only install software you trust and are authorized to use.").font(.footnote).foregroundStyle(.secondary)
