@@ -10,25 +10,26 @@
       "name": "Orbit",
       "bundleIdentifier": "com.theringcorrupts.orbit.app",
       "developerName": "Orbit",
-      "subtitle": "Your apps. Your universe.",
-      "localizedDescription": "Browse multiple iOS app sources, search catalogs, save favourites and hand off installations to SideStore.",
-      "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.5.0-build-17/OrbitIcon.png",
+      "subtitle": "0.1.0-alpha.1",
+      "localizedDescription": "Browse iOS sources, manage IPA downloads and open SideStore or AltStore Classic. This alpha resets the numeric version to 0.1.0; install manually if your installer does not offer a downgrade.",
+      "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-alpha.1-build-22/OrbitIcon.png",
       "tintColor": "8DA7FF",
-      "version": "0.5.0",
-      "versionDate": "2026-12-05T06:15:44.895154+00:00",
-      "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.5.0-build-17/Orbit.ipa",
-      "size": 1569985,
+      "version": "0.1.0",
+      "versionDescription": "0.1.0-alpha.1 \u2014 unified sources, smart import, diagnostics, download manager and installer selection.",
+      "versionDate": "2026-12-05T06:32:59.608891+00:00",
+      "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-alpha.1-build-22/Orbit.ipa",
+      "size": 1646392,
       "versions": [
         {
-          "version": "0.5.0",
-          "date": "2026-12-05T06:15:44.895154+00:00",
-          "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.5.0-build-17/Orbit.ipa",
-          "size": 1569985,
+          "version": "0.1.0",
+          "date": "2026-12-05T06:32:59.608891+00:00",
+          "downloadURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-alpha.1-build-22/Orbit.ipa",
+          "size": 1646392,
           "minOSVersion": "17.0"
         }
       ]
     }
   ],
   "news": [],
-  "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.5.0-build-17/OrbitIcon.png"
+  "iconURL": "https://github.com/TheRingCorrupts/Orbit-/releases/download/orbit-v0.1.0-alpha.1-build-22/OrbitIcon.png"
 }
