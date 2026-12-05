@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import UIKit
 
 private let orbitAccent = Color(red: 0.39, green: 0.48, blue: 0.94)
 
@@ -141,7 +142,7 @@ final class CatalogStore: ObservableObject {
     func add(_ input: String) async -> Bool {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var url = URL(string: raw)
-        if let value = url, ["altstore", "sidestore"].contains(value.scheme?.lowercased() ?? ""),
+        if let value = url, ["altstore", "altstore-classic", "sidestore"].contains(value.scheme?.lowercased() ?? ""),
            let nested = URLComponents(url: value, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
             url = URL(string: nested)
         }
@@ -176,6 +177,11 @@ final class CatalogStore: ObservableObject {
     func remove(_ source: Source) {
         sources.removeAll { $0.id == source.id }
         persist()
+    }
+
+    func preview(_ raw: String) async -> Source? {
+        guard let url = URL(string: raw), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
+        do { return try await load(url) } catch { self.error = error.localizedDescription; return nil }
     }
 
     private func persist() {
@@ -214,6 +220,8 @@ struct RootView: View {
                 .tabItem { Label("Discover", systemImage: "safari") }
             NavigationStack { SourcesView() }
                 .tabItem { Label("Sources", systemImage: "square.stack.3d.up") }
+            NavigationStack { CommunityDirectoryView() }
+                .tabItem { Label("Community", systemImage: "person.2.fill") }
             NavigationStack { SavedView() }
                 .tabItem { Label("Saved", systemImage: "bookmark") }
             NavigationStack { SettingsView() }
@@ -257,9 +265,10 @@ struct AppRow: View {
                 AppIcon(app: listing.app)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(listing.app.name).font(.headline).lineLimit(1)
-                    Text(listing.app.subtitle ?? listing.app.developerName ?? listing.sourceName)
+                    Text(listing.app.developerName ?? listing.sourceName)
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    Text(listing.sourceName).font(.caption).foregroundStyle(.secondary)
+                    Text(listing.app.subtitle ?? listing.sourceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(listing.sourceName).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(listing.app.displayVersion).font(.caption).foregroundStyle(.secondary)
@@ -325,6 +334,8 @@ struct DirectoryEntry: Codable, Identifiable, Hashable {
     let summary: String
     let website: String
     let origin: String
+    var developer: String? = nil
+    var maintainer: String? = nil
     var id: String { url }
     static let starter: [DirectoryEntry] = [
         DirectoryEntry(name: "iSH", url: "https://ish.app/altstore.json", category: "Developer tools", summary: "Linux shell environment for iOS.", website: "https://ish.app/", origin: "Developer"),
@@ -336,14 +347,29 @@ struct DirectoryEntry: Codable, Identifiable, Hashable {
     ]
 }
 
+struct SpotlightApp: Codable, Identifiable {
+    let name: String
+    let developer: String
+    let category: String
+    let summary: String
+    let url: String
+    let channel: String
+    let symbol: String
+    var id: String { url }
+}
 struct SourceDirectory: Codable {
     let schemaVersion: Int
     let sources: [DirectoryEntry]
+    var spotlight: [SpotlightApp]? = nil
 }
 
 struct CommunityDirectoryView: View {
     @EnvironmentObject private var catalog: CatalogStore
     @State private var entries = DirectoryEntry.starter
+    @State private var spotlight: [SpotlightApp] = []
+    @State private var section = "Apps"
+    @State private var removing: Source?
+    @State private var previews: [String: Source] = [:]
     @State private var query = ""
     @State private var adding = Set<String>()
     @State private var loading = false
@@ -353,7 +379,7 @@ struct CommunityDirectoryView: View {
     private let submissionURL = URL(string: "https://github.com/TheRingCorrupts/Orbit-/issues/new?template=source-submission.yml")!
     private var filtered: [DirectoryEntry] {
         entries.filter { item in
-            query.isEmpty || [item.name, item.category, item.summary].contains { $0.localizedCaseInsensitiveContains(query) }
+            query.isEmpty || [item.name, item.category, item.summary, item.developer ?? "", item.maintainer ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
 
@@ -368,29 +394,86 @@ struct CommunityDirectoryView: View {
                 if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
                 if loading { ProgressView("Refreshing directory…") }
             }
-            ForEach(Array(Set(filtered.map(\.category))).sorted(), id: \.self) { category in
-                Section(category) {
-                    ForEach(filtered.filter { $0.category == category }) { entry in
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(entry.name).font(.headline)
-                                    Text(entry.origin + " source").font(.caption).foregroundStyle(.secondary)
+            Section {
+                Picker("Browse", selection: $section) {
+                    Text("Apps").tag("Apps")
+                    Text("Sources").tag("Sources")
+                    Text("Developers").tag("Developers")
+                }.pickerStyle(.segmented)
+            }
+            if section == "Apps" {
+                Section("Featured apps") {
+                    ForEach(spotlight.filter { query.isEmpty || [$0.name, $0.developer, $0.category].contains { $0.localizedCaseInsensitiveContains(query) } }) { app in
+                        NavigationLink {
+                            VStack(alignment: .leading, spacing: 18) {
+                                Label(app.name, systemImage: app.symbol).font(.largeTitle.bold())
+                                Text(app.developer).foregroundStyle(.secondary)
+                                Text(app.summary)
+                                if let url = URL(string: app.url), url.scheme == "https" {
+                                    Link("Open " + app.channel, destination: url).buttonStyle(.borderedProminent)
                                 }
+                                Text("This listing opens the original distribution channel, not an Orbit-hosted IPA.").font(.footnote).foregroundStyle(.secondary)
                                 Spacer()
-                                if catalog.sources.contains(where: { $0.url.absoluteString == entry.url }) {
-                                    Label("Added", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
-                                } else if adding.contains(entry.id) {
-                                    ProgressView()
-                                } else {
-                                    Button("Add") { selected = entry }.buttonStyle(.bordered).tint(orbitAccent)
+                            }.padding().navigationTitle(app.name)
+                        } label: {
+                            HStack {
+                                Image(systemName: app.symbol).font(.title2).foregroundStyle(orbitAccent).frame(width: 44)
+                                VStack(alignment: .leading) {
+                                    Text(app.name).font(.headline)
+                                    Text(app.developer).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(app.channel).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
-                            Text(entry.summary).font(.subheadline).foregroundStyle(.secondary)
-                            if let url = URL(string: entry.website), url.scheme == "https" {
-                                Link("Developer website", destination: url).font(.caption)
+                        }
+                    }
+                }
+                Section("Apps from community feeds") {
+                    if previews.isEmpty { Text("Open a source to preview its apps, or add it to your catalog.").foregroundStyle(.secondary) }
+                    ForEach(filtered) { entry in
+                        DisclosureGroup {
+                            if let source = catalog.sources.first(where: { $0.url.absoluteString == entry.url }) ?? previews[entry.id] {
+                                ForEach(source.apps.map { Listing(app: $0, sourceName: source.name, sourceURL: source.url) }) { AppRow(listing: $0) }
+                                if source.apps.isEmpty { Text("No compatible apps found.").foregroundStyle(.secondary) }
+                            } else {
+                                Button("Load apps") { Task { if let source = await catalog.preview(entry.url) { previews[entry.id] = source } } }
                             }
-                        }.padding(.vertical, 4)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(entry.name)
+                                Text(entry.developer ?? entry.origin).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ForEach(Array(Set(filtered.map { section == "Developers" ? ($0.developer ?? $0.name) : $0.category })).sorted(), id: \.self) { group in
+                    Section(group) {
+                        ForEach(filtered.filter { (section == "Developers" ? ($0.developer ?? $0.name) : $0.category) == group }) { entry in
+                            VStack(alignment: .leading, spacing: 9) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.name).font(.headline)
+                                        Text(entry.developer ?? entry.origin).font(.subheadline).foregroundStyle(.secondary)
+                                        if let maintainer = entry.maintainer { Text("Feed by " + maintainer).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                    Spacer()
+                                    if let source = catalog.sources.first(where: { $0.url.absoluteString == entry.url }) {
+                                        Button("Remove", role: .destructive) { removing = source }.buttonStyle(.bordered)
+                                    } else if adding.contains(entry.id) {
+                                        ProgressView()
+                                    } else {
+                                        Button("Add") { selected = entry }.buttonStyle(.bordered).tint(orbitAccent)
+                                    }
+                                }
+                                Text(entry.summary).font(.subheadline).foregroundStyle(.secondary)
+                                if let url = URL(string: entry.website), url.scheme == "https" {
+                                    Link("Developer website", destination: url).font(.caption)
+                                }
+                                if let url = URL(string: entry.url), url.scheme == "https" {
+                                    ShareLink(item: url) { Label("Share source", systemImage: "square.and.arrow.up").font(.caption) }
+                                }
+                            }.padding(.vertical, 4)
+                        }
                     }
                 }
             }
@@ -398,10 +481,13 @@ struct CommunityDirectoryView: View {
                 Text("Listings are suggestions, not malware certification. Community submissions are reviewed by maintainers before publication. Source contents can change; install only apps you trust and are entitled to use.").font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Explore sources")
+        .navigationTitle("Community")
         .searchable(text: $query, prompt: "Search the directory")
         .task { await reload() }
         .refreshable { await reload() }
+        .confirmationDialog("Remove source?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { source in
+            Button("Remove " + source.name, role: .destructive) { catalog.remove(source) }
+        } message: { _ in Text("This removes its apps from your catalog. You can add the source again later.") }
         .confirmationDialog("Add this source?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), titleVisibility: .visible, presenting: selected) { entry in
             Button("Add " + entry.name) {
                 adding.insert(entry.id)
@@ -423,6 +509,7 @@ struct CommunityDirectoryView: View {
         if let cache = UserDefaults.standard.data(forKey: key),
            let saved = try? JSONDecoder().decode(SourceDirectory.self, from: cache), saved.schemaVersion == 1 {
             entries = saved.sources
+            spotlight = saved.spotlight ?? []
         }
         do {
             var request = URLRequest(url: directoryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -437,7 +524,8 @@ struct CommunityDirectoryView: View {
                 guard let url = URL(string: item.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return false }
                 return seen.insert(item.id).inserted
             }
-            if let clean = try? JSONEncoder().encode(SourceDirectory(schemaVersion: 1, sources: entries)) {
+            spotlight = (directory.spotlight ?? []).filter { URL(string: $0.url)?.scheme == "https" }
+            if let clean = try? JSONEncoder().encode(SourceDirectory(schemaVersion: 1, sources: entries, spotlight: spotlight)) {
                 UserDefaults.standard.set(clean, forKey: key)
             }
             status = "\(entries.count) suggested sources"
@@ -448,6 +536,7 @@ struct CommunityDirectoryView: View {
 struct SourcesView: View {
     @EnvironmentObject private var catalog: CatalogStore
     @State private var adding = false
+    @State private var removing: Source?
     var body: some View {
         List {
             Section("Your sources") {
@@ -459,6 +548,8 @@ struct SourcesView: View {
                                 Text(source.url.absoluteString).font(.footnote).textSelection(.enabled)
                                 if let date = source.refreshed { LabeledContent("Updated", value: date.formatted(date: .abbreviated, time: .shortened)) }
                                 Button("Refresh source") { Task { await catalog.refresh(source) } }
+                                ShareLink(item: source.url) { Label("Share source", systemImage: "square.and.arrow.up") }
+                                Button("Remove source", role: .destructive) { removing = source }
                             }
                             Section("Apps") {
                                 ForEach(catalog.listings.filter { $0.sourceURL == source.url }) { AppRow(listing: $0) }
@@ -475,7 +566,8 @@ struct SourcesView: View {
                             if catalog.busy.contains(source.id) { ProgressView() }
                         }
                     }
-                    .swipeActions { Button("Remove", role: .destructive) { catalog.remove(source) } }
+                    .swipeActions(allowsFullSwipe: false) { Button("Remove", role: .destructive) { removing = source } }
+                    .contextMenu { Button("Remove source", role: .destructive) { removing = source }; ShareLink(item: source.url) }
                 }
             }
             Section("Explore") {
@@ -493,6 +585,9 @@ struct SourcesView: View {
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { adding = true } } }
         .refreshable { await catalog.refreshAll() }
         .sheet(isPresented: $adding) { AddSourceView() }
+        .confirmationDialog("Remove source?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { source in
+            Button("Remove " + source.name, role: .destructive) { catalog.remove(source) }
+        } message: { _ in Text("This removes the source and its apps from your catalog.") }
     }
 }
 
@@ -548,6 +643,8 @@ struct AppDetail: View {
     @EnvironmentObject private var catalog: CatalogStore
     @Environment(\.openURL) private var openURL
     @State private var confirmInstall = false
+    @State private var downloading = false
+    @State private var localIPA: URL?
     let listing: Listing
     var app: CatalogApp { listing.app }
     var body: some View {
@@ -564,12 +661,14 @@ struct AppDetail: View {
                 }
                 if app.ipaURL != nil {
                     Button { confirmInstall = true } label: {
-                        Label("Install with SideStore", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
+                        Label("Install app", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).controlSize(.large)
                     if let url = app.ipaURL {
                         ShareLink(item: url) { Label("Share download link", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity) }
                             .buttonStyle(.bordered)
                         Link(destination: url) { Label("Open download link", systemImage: "arrow.up.right.square") }
+                        if let localIPA { ShareLink(item: localIPA) { Label("Share IPA to another installer", systemImage: "square.and.arrow.up") } }
+                        else { Button { Task { await downloadIPA() } } label: { if downloading { ProgressView() } else { Label("Download IPA for other installers", systemImage: "arrow.down.to.line") } }.disabled(downloading) }
                     }
                 } else {
                     Text(app.patreon != nil ? "This listing requires access through its original source." : "No compatible HTTPS download is available.").foregroundStyle(.secondary)
@@ -604,24 +703,45 @@ struct AppDetail: View {
                 }.accessibilityLabel(catalog.saved.contains(listing.id) ? "Remove saved app" : "Save app")
             }
         }
-        .confirmationDialog("Open SideStore to install?", isPresented: $confirmInstall, titleVisibility: .visible) {
-            Button("Continue to SideStore") { install() }
+        .confirmationDialog("Choose installer", isPresented: $confirmInstall, titleVisibility: .visible) {
+            Button("SideStore") { install("sidestore", name: "SideStore") }
+            Button("AltStore Classic") { install("altstore-classic", name: "AltStore Classic") }
+            Button("Download for LiveContainer / Feather / other") { Task { await downloadIPA() } }
         } message: {
-            Text("Download provided by \(listing.sourceName). SideStore handles signing and installation. Make sure you trust this source.")
+            Text("Download provided by \(listing.sourceName). The chosen installer handles signing. AltStore PAL requires its own notarized distribution.")
         }
     }
-    private func install() {
+    private func install(_ scheme: String, name: String) {
         guard let ipa = app.ipaURL else { return }
         var components = URLComponents()
-        components.scheme = "sidestore"
+        components.scheme = scheme
         components.host = "install"
         components.queryItems = [URLQueryItem(name: "url", value: ipa.absoluteString)]
         // Encode nested query separators as well as literal plus characters.
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { return }
         openURL(url) { accepted in
-            if !accepted { catalog.error = "SideStore could not be opened. Check that it is installed." }
+            if !accepted && scheme == "altstore-classic" { install("altstore", name: name) }
+            else if !accepted { catalog.error = name + " could not be opened. Download the IPA and share it to your installer instead." }
         }
+    }
+    private func downloadIPA() async {
+        guard let url = app.ipaURL, !downloading else { return }
+        downloading = true
+        defer { downloading = false }
+        do {
+            let (temporary, response) = try await URLSession.shared.download(from: url)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), http.url?.scheme == "https" else { throw CatalogError.invalidResponse }
+            let handle = try FileHandle(forReadingFrom: temporary)
+            let prefix = try handle.read(upToCount: 4)
+            try handle.close()
+            guard prefix == Data([0x50, 0x4b, 0x03, 0x04]) else { throw CatalogError.invalidResponse }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Orbit-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let dest = folder.appendingPathComponent("App.ipa")
+            try FileManager.default.moveItem(at: temporary, to: dest)
+            localIPA = dest
+        } catch { catalog.error = "Download failed: " + error.localizedDescription }
     }
 }
 
