@@ -146,7 +146,8 @@ final class CatalogStore: ObservableObject {
 
     var allSources: [Source] {
         let local = Set(sources.map(\.id))
-        return sources + communitySources.filter { !local.contains($0.id) && !hiddenCommunity.contains($0.id) }
+        let allowed = Set(directoryEntries.map(\.url))
+        return sources + communitySources.filter { allowed.contains($0.id) && !local.contains($0.id) && !hiddenCommunity.contains($0.id) }
     }
 
     var uniqueListings: [Listing] {
@@ -263,7 +264,7 @@ final class CatalogStore: ObservableObject {
         if visible { hiddenCommunity.remove(entry.url) }
         else { hiddenCommunity.insert(entry.url); sources.removeAll { $0.id == entry.url }; persist() }
         saveHidden()
-        if visible { Task { await refreshDirectory() } }
+        if visible, let url = URL(string: entry.url) { Task { await retry(url) } }
     }
 
     func refreshEverything() async {
@@ -802,6 +803,8 @@ struct InstallControl: View {
 struct AppDetail: View {
     @EnvironmentObject private var catalog: CatalogStore
     let listing: Listing
+    @State private var checkingLink = false
+    @State private var linkResult: String?
     var app: CatalogApp { listing.app }
     private var screenshots: [URL] {
         (app.screenshotURLs ?? []).compactMap { URL(string: $0) }.filter { $0.scheme == "https" }
@@ -815,6 +818,8 @@ struct AppDetail: View {
                         Text(app.name).font(.title2.bold())
                         Text(app.developerName ?? listing.sourceName).foregroundStyle(.secondary)
                         Text(app.displayVersion).font(.caption).foregroundStyle(.secondary)
+                        if !app.date.isEmpty { Text(String(app.date.prefix(10))).font(.caption2).foregroundStyle(.secondary) }
+                        if let min = app.release?.minOSVersion { Text("iOS " + min + "+").font(.caption2).foregroundStyle(.secondary) }
                         if let size = app.downloadSize, size > 0 { Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer(minLength: 0)
@@ -859,11 +864,13 @@ struct AppDetail: View {
             }.padding()
         }
         .navigationTitle(app.name).navigationBarTitleDisplayMode(.inline)
+        .alert("Download link", isPresented: Binding(get: { linkResult != nil }, set: { if !$0 { linkResult = nil } })) { Button("OK", role: .cancel) { linkResult = nil } } message: { Text(linkResult ?? "") }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button(catalog.saved.contains(listing.id) ? "Remove from Saved" : "Save", systemImage: "bookmark") { catalog.toggle(listing) }
                     if let url = app.ipaURL {
+                        Button("Check download link", systemImage: "checkmark.shield") { Task { await checkLink(url) } }.disabled(checkingLink)
                         Button("Copy IPA URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString }
                         ShareLink(item: url) { Label("Share download link", systemImage: "square.and.arrow.up") }
                     }
@@ -872,6 +879,19 @@ struct AppDetail: View {
                 } label: { Label("More", systemImage: "ellipsis.circle") }
             }
         }
+    }
+    private func checkLink(_ url: URL) async {
+        checkingLink = true
+        defer { checkingLink = false }
+        do {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.httpMethod = "HEAD"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else { linkResult = "Invalid response"; return }
+            if (200..<300).contains(http.statusCode) { linkResult = "Link responded successfully. IPA integrity and signing are not verified." }
+            else if [403, 405, 501].contains(http.statusCode) { linkResult = "Server does not allow this check (HTTP \(http.statusCode)). Try downloading." }
+            else { linkResult = "Download: HTTP \(http.statusCode)" }
+        } catch { linkResult = "Download: " + error.localizedDescription }
     }
 }
 
